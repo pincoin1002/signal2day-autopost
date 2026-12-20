@@ -1,0 +1,65 @@
+name: daily-post
+
+on:
+  schedule:
+    # GitHub cron fires late or not at all, so start a run every hour.
+    # A run that starts within ~5 h of 08:00 Taipei waits and posts on time;
+    # posted.json makes every other run a no-op once today's thread is out.
+    - cron: "23 * * * *"
+  push:
+    paths: ["run-now.txt"]   # edit this file to post today's entry immediately
+  workflow_dispatch:
+    inputs:
+      force_date:
+        description: "Post the entry for this date (YYYY-MM-DD)"
+        required: false
+      dry_run:
+        description: "1 = print only"
+        required: false
+        default: "0"
+      chain:
+        description: "1 = behave like a scheduled run (set by the self-restarting chain)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: daily-post
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk fonts-dejavu-core
+          pip install requests pillow
+      - name: Post
+        env:
+          THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
+          FORCE_DATE: ${{ inputs.force_date }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CHAIN: ${{ inputs.chain }}
+        run: python -u post.py
+      - name: Save log
+        if: always()
+        run: |
+          git config user.name "autopost-bot"
+          git config user.email "autopost-bot@users.noreply.github.com"
+          python save_log.py "log $(date -u +%F)"
+      - name: Start the next run (cron alone is unreliable; concurrency keeps at most one waiting)
+        if: always() && inputs.force_date == '' && inputs.dry_run != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "${{ job.status }}" = "success" ] || sleep 1800   # back off after a failure instead of looping fast
+          gh workflow run daily-post.yml --repo "$GITHUB_REPOSITORY" --ref main -f chain=1
